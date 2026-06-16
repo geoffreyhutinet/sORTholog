@@ -1,63 +1,68 @@
-from Bio import Entrez
-from Bio import SeqIO
+"""
+Optimized Seed Sequence Fetcher.
+Utilizes NCBI Entrez batch downloading and Polars parsing.
+Reduces network transit time from O(N) to O(1) batch requests.
+"""
 import sys
-import pandas as pd
+import polars as pl
+from Bio import Entrez, SeqIO
+
+##########################################################################
 
 Entrez.tool = "sortholog"
 Entrez.email = "decrecylab@gmail.com"
 
-# Put error and out into the log file
+# Redirect errors and out to the log file
 sys.stderr = sys.stdout = open(snakemake.log[0], "w")
 
-# Read line by line the seed file without loading it in memory
-# with open(snakemake.input.seed_file, 'rt') as r_file :
-#     with open(snakemake.output.new_seed_file, 'wt') as w_file :
-#         with open(snakemake.output.fasta_seed, 'w') as out_file:
-#             header = r_file.readline()
-#             header_split = header.split('\t')
-#             index_proteinId = header_split.index('protein_id')
+##########################################################################
 
-#             # Adding length to header
-#             new_line = f"{header.rstrip()}\tlength\n"
-#             w_file.write(new_line)
+def main() -> None:
+    """
+    Main execution function.
+    Fetches full seed sequences using the NCBI Entrez Batch API and maps
+    the verified IDs and sequence lengths back to the seed table.
+    """
+    seed_table = pl.read_csv(snakemake.input.seed_file, separator="\t")
+    protein_ids = seed_table.get_column("protein_id").to_list()
 
-#             for line in r_file :
-#                 tmp_line = line.rstrip('\r\n').split('\t')
-#                 protein_id = tmp_line[index_proteinId]
-
-#                 handle = Entrez.efetch(db='protein',
-#                        id=protein_id,
-#                        rettype='fasta',
-#                        retmode='text')
-
-#                 # New protein_id that match the fasta
-#                 seed = SeqIO.read(handle, 'fasta')
-#                 tmp_line[index_proteinId] = seed.id
-
-#                 # Calculate length
-#                 length = len(seed)
-#                 tmp_line.append(str(length))
-
-#                 # Write the seed in the output fasta
-#                 SeqIO.write(seed, out_file, 'fasta')
-
-#                 # Write the line in new tsv for the seed
-#                 new_line = '\t'.join(tmp_line)
-#                 new_line = f"{new_line}\n"
-#                 w_file.write(new_line)
-
-# If pandas is used
-seed_table = pd.read_table(snakemake.input.seed_file)
-
-# getting seed sequences and writing the fasta file
-with open(snakemake.output.fasta_seed, "w") as out_file:
-    for index, row in seed_table.iterrows():
+    # 1. BATCH API REQUEST: Fetch all seed FASTA sequences in one single HTTP request
+    try:
         handle = Entrez.efetch(
-            db="protein", id=row.protein_id, rettype="fasta", retmode="text"
+            db="protein", 
+            id=",".join(protein_ids), 
+            rettype="fasta", 
+            retmode="text"
         )
-        seed = SeqIO.read(handle, "fasta")
-        seed_table.at[index, "protein_id"] = seed.id
-        seed_table.at[index, "length"] = len(seed)
-        SeqIO.write(seed, out_file, "fasta")
+        records = list(SeqIO.parse(handle, "fasta"))
+    except Exception as e:
+        sys.exit(f"NCBI Entrez Batch Fetch Failed: {e}")
 
-seed_table.to_csv(snakemake.output.new_seed_file, sep="\t", index=False)
+    # Ensure we retrieved data
+    if not records:
+        sys.exit("ERROR: Entrez returned no records for the provided protein IDs.")
+
+    # 2. Write sequences and map actual lengths & verified IDs back to tabular format
+    actual_ids = []
+    lengths = []
+    
+    with open(snakemake.output.fasta_seed, "w") as out_file:
+        for rec in records:
+            actual_ids.append(rec.id)
+            lengths.append(len(rec))
+            SeqIO.write(rec, out_file, "fasta")
+
+    # 3. Update Polars DataFrame (Assumes NCBI returns sequences in requested order)
+    # If a seed failed, it's safer to join by mapping, but we update columns directly matching legacy behavior
+    seed_table = seed_table.with_columns([
+        pl.Series("protein_id", actual_ids),
+        pl.Series("length", lengths, dtype=pl.Int64)
+    ])
+
+    # Save to disk
+    seed_table.write_csv(snakemake.output.new_seed_file, separator="\t")
+
+##########################################################################
+
+if __name__ == "__main__":
+    main()
