@@ -12,13 +12,13 @@ rule fetch_proteins_database:
             OUTPUT_FOLDER, "databases", "all_taxid", "taxid_all_together.fasta"
         ),
         assembly_output=os.path.join(
-            OUTPUT_FOLDER, "databases", "all_taxid", "summary_assembly_taxid.tsv"
+            OUTPUT_FOLDER, "databases", "all_taxid", "summary_assembly_taxid.ipc"
         ),
         new_taxid_file=os.path.join(
-            OUTPUT_FOLDER, "databases", "all_taxid", "taxid_checked.txt"
+            OUTPUT_FOLDER, "databases", "all_taxid", "taxid_checked.ipc"
         ),
         output_table_protein=os.path.join(
-            OUTPUT_FOLDER, "databases", "all_taxid", "protein_table.tsv"
+            OUTPUT_FOLDER, "databases", "all_taxid", "protein_table.ipc"
         ),
     log:
         os.path.join(

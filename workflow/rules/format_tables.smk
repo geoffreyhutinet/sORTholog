@@ -173,7 +173,8 @@ rule find_family:
 rule make_PA_table:
     input:
         seed_file=os.path.join(OUTPUT_FOLDER, "databases", "seeds", "new_seeds.tsv"),
-        protein_table=proteinTable,
+        #protein_table=proteinTable,
+        protein_table = os.path.join(OUTPUT_FOLDER, "databases", "all_taxid", "protein_table.ipc"),
         fnodes=expand(
             os.path.join(
                 OUTPUT_FOLDER,

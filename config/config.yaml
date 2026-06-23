@@ -4,13 +4,13 @@
  
 
 # path to seeds sheet (TSV format, columns: seed, protein_id, ...)
-seed: path/to/seeds.tsv
+seed: config/seeds.tsv
 
 # path to taxonomic id to search seeds in (TSV format, columns: TaxId, NCBIGroups)
-taxid: path/to/taxids.tsv
+taxid: config/taxids.tsv
 
 # name of the project 
-project_name: your_project_name
+project_name: test_run
 
 # path to the result folder can be let empty with "" if you want where you are
 output_folder: ""
@@ -50,12 +50,12 @@ perso_annotation: ''
 
 
 ###################
-# Speedup Options #
+# Speedup Options # DEPRECIATED
 ###################
 
 
 # Speedup the blast all vs all by adding a psiblast step to reduce dataset
-speedup: True
+speedup: False
 
 # e value threshold to use for psiblast
 default_psiblast_options:
@@ -79,6 +79,8 @@ default_hmmsearch_options:
 # Analysis Options #
 ####################
 
+# Select seach engine: diamond, mmseqs2, or blast
+search_engine: "diamond"
 
 # Blast option if not given in seeds.tsv
 default_blast_options:

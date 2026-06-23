@@ -314,8 +314,11 @@ OUTPUT_FOLDER = os.path.join(config["output_folder"], project_name)
 # Adding to config for report
 config["__output_folder__"] = os.path.abspath(OUTPUT_FOLDER)
 
-# Psiblast default e-value thershold
+# Psiblast default e-value thershold # DEPRCIATED
 e_val_psiblast = config["default_psiblast_options"]["psiblast_e_val"]
+
+#Search engine selection
+SEARCH_ENGINE = config["search_engine"]
 
 # Psiblast default iteration thershold
 iteration_psiblast = config["default_psiblast_options"]["iteration"]

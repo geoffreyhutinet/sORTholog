@@ -76,6 +76,7 @@ localrules:
 
 include: "rules/common.smk"
 include: "rules/fetch_prot.smk"
+include: "rules/diamond.smk"
 include: "rules/format_tables.smk"
 include: "rules/ncbi_blast.smk"
 include: "rules/plots.smk"
