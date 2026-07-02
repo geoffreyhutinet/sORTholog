@@ -5,7 +5,7 @@ rule diamond_makedb:
     Formats the concatenated proteome FASTA into a DIAMOND database.
     """
     input:
-        fasta = os.path.join(OUTPUT_FOLDER, "databases", "all_taxid", "taxid_all_together.fasta")
+        fasta = os.path.join(OUTPUT_FOLDER, "databases", "merge_fasta", "all_protein_with_seeds.fasta")
     output:
         db = os.path.join(OUTPUT_FOLDER, "databases", "merge_fasta", "target_proteomes.dmnd")
     log:
@@ -28,7 +28,7 @@ rule diamond_blastp:
         db = os.path.join(OUTPUT_FOLDER, "databases", "merge_fasta", "target_proteomes.dmnd")
     output:
         # Output format 6 identically matches BLAST so it seamlessly feeds into Silix
-        aln_tsv = os.path.join(OUTPUT_FOLDER, "results", "diamond", "alignment.m8")
+        aln_tsv = os.path.join(OUTPUT_FOLDER, "processing_files", "diamond", "alignment.m8")
     params:
         evalue = config["default_blast_options"]["e_val"],
         # DIAMOND has different sensitivity modes (fast, sensitive, more-sensitive, ultra-sensitive)
@@ -45,7 +45,7 @@ rule diamond_blastp:
             --query {input.query} \
             --db {input.db} \
             --out {output.aln_tsv} \
-            --outfmt 6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore qcovhsp \
+            --outfmt 6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore \
             --evalue {params.evalue} \
             {params.sensitivity} \
             --threads {threads} > {log} 2>&1

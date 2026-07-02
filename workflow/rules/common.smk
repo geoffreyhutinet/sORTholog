@@ -319,6 +319,11 @@ e_val_psiblast = config["default_psiblast_options"]["psiblast_e_val"]
 
 #Search engine selection
 SEARCH_ENGINE = config["search_engine"]
+if SEARCH_ENGINE not in ["diamond", "blast", "mmseqs2"]:
+    raise ValueError(
+        f"ERROR: Unknown search_engine '{SEARCH_ENGINE}' specified in config.yaml. "
+        "Please use 'diamond', 'blast', or 'mmseqs2'."
+    )
 
 # Psiblast default iteration thershold
 iteration_psiblast = config["default_psiblast_options"]["iteration"]

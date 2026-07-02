@@ -11,7 +11,7 @@ rule silix:
         ),
         # Dynamically accepts the alignment from the chosen search engine
         aln = os.path.join(
-            OUTPUT_FOLDER, "results", SEARCH_ENGINE, "alignment.m8"
+            OUTPUT_FOLDER, "processing_files", SEARCH_ENGINE, "alignment.m8"
         ),
     output:
         os.path.join(

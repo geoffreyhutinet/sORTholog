@@ -112,7 +112,7 @@ rule prepare_for_silix:
                 "processing_files",
                 "blast",
                 "split_blast_out",
-                "filtered_blast--{gene_constrains}.out",
+                "filtered_blast--{gene_constrains}.m8",
             ),
             gene_constrains=gene_constrains,
         ),
@@ -175,15 +175,20 @@ rule make_PA_table:
         seed_file=os.path.join(OUTPUT_FOLDER, "databases", "seeds", "new_seeds.tsv"),
         #protein_table=proteinTable,
         protein_table = os.path.join(OUTPUT_FOLDER, "databases", "all_taxid", "protein_table.ipc"),
-        fnodes=expand(
-            os.path.join(
-                OUTPUT_FOLDER,
-                "processing_files",
-                "silix",
-                "modif",
-                "filtered_blast--{gene_constrains}.fnodes.flushed",
+        fnodes= (
+          [os.path.join(OUTPUT_FOLDER, "processing_files", "mmseqs", "clusters.tsv")] 
+          if SEARCH_ENGINE == "mmseqs2"
+          else
+            expand(
+                os.path.join(
+                    OUTPUT_FOLDER,
+                    "processing_files",
+                    "silix",
+                    "modif",
+                    "filtered_blast--{gene_constrains}.fnodes.flushed",
+                ),
+                gene_constrains=gene_constrains,
             ),
-            gene_constrains=gene_constrains,
         ),
     output:
         final_table=report(
