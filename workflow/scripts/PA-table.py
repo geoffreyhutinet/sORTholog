@@ -1,141 +1,117 @@
-import pandas as pd
-import sys, os
+import sys
+import polars as pl
+from typing import List
 
-##########################################################################
-
-
-def transform_proteinid(df):
-    """
-    get back the protein name without genomeid
-    """
-
-    for index, row in df.iterrows():
-        protein_id = row.protein_id.split("--")[0]
-        df.at[index, "protein_id"] = protein_id
-
-    return df
-
-
-##########################################################################
-
-
-def proteins2csv(sub_df):
-    """
-    Test the object to not be null and concatenate the protein_id to one
-    """
-
-    if not pd.isna(sub_df).all():
-        return ",".join(sub_df.tolist())
-    else:
-        return ""
-
-
-##########################################################################
-
-# Put error and out into the log file
+# Redirect errors and standard out to the Snakemake log
 sys.stderr = sys.stdout = open(snakemake.log[0], "w")
 
-# Seed preparing
-seed_table = pd.read_table(snakemake.input.seed_file)
-seed_list = seed_table.seed.to_list()
+def main() -> None:
+    """
+    Main execution function to generate the final Presence/Absence (PA) matrices.
+    
+    This script aggregates the Silix connected-component clusters across all 
+    genomes, maps them to their respective seed protein, and generates both 
+    long-format (for Plotly/HTML visualization) and wide-format (for standard 
+    data science workflows) tables. It enforces a strict hierarchical topological 
+    sort on the final matrices.
+    """
+    # 1. Load seeds and expected output order
+    seed_df: pl.DataFrame = pl.read_csv(snakemake.input.seed_file, separator="\t")
+    seed_list: List[str] = seed_df.get_column("seed").to_list()
+    
+    # 2. Lazy stream and concatenate all fnodes using multithreading
+    # Bypasses O(N^2) memory reallocation from iterative pandas.concat
+    lazy_fnodes: List[pl.LazyFrame] = [pl.scan_csv(f, separator="\t") for f in snakemake.input.fnodes]
+    fam_id_lazy: pl.LazyFrame = pl.concat(lazy_fnodes)
 
-seed_color_dict = seed_table.set_index("seed").color.to_dict()
+    # 3. Lazy load the comprehensive protein table (NOW USING IPC/PICKLE)
+    all_proteins_lazy: pl.LazyFrame = pl.scan_ipc(
+        snakemake.input.protein_table
+    ).fill_null("")
 
-# list of all proteins
-all_proteins = pd.read_table(snakemake.input.protein_table, dtype="string")
-all_proteins.fillna("", inplace=True)
+    # 4. Multithreaded Join & Vectorized String Transformation
+    # Replaces the highly inefficient .iterrows() string split loop
+    fam_df: pl.DataFrame = fam_id_lazy.join(
+    unique_genomes = fam_df.select(["genome_id", "genome_name"]).unique()
+    all_combinations = unique_genomes.join(
+        seed_df.select("seed"), how="cross"
+    )
 
-# fnodes opening
-fam_id_table = pd.DataFrame()
+    # 6. Aggregate Presence/Absence counts and concatenate protein IDs
+    presence = fam_df.group_by(["genome_id", "seed"]).agg(
+        pl.len().alias("count"),
+        pl.col("protein_id").str.join(",").alias("protein_id_list")
+    )
 
-for fnodes_file in snakemake.input.fnodes:
-    tmp_df = pd.read_table(fnodes_file)
-    fam_id_table = pd.concat([fam_id_table, tmp_df])
+    # 7. Join grid with presence data and apply biological logic (PA > 0 -> 1)
+    full_pa = all_combinations.join(
+        presence, on=["genome_id", "seed"], how="left"
+    ).with_columns(
+        pl.col("count").fill_null(0)
+    ).with_columns(
+        pl.when(pl.col("count") >= 1).then(1).otherwise(0).alias("PA")
+    )
 
-# add the protein information from the protein table and genome table
-fam_id_table = fam_id_table.merge(all_proteins, on="protein_id")
+    # 8. Sorting Algorithm (Matching original hierarchical topological sort)
+    # Total count (descending) -> individual seeds (descending) -> genome_name (ascending)
+    totals: pl.DataFrame = full_pa.group_by("genome_id").agg(pl.col("PA").sum().alias("total"))
+    
+    wide_pa: pl.DataFrame = full_pa.pivot(
+        values="PA",
+        index=["genome_id", "genome_name"],
+        columns="seed"
+    ).join(totals, on="genome_id")
+    
+    # Construct strictly ordered expression list
+    sort_exprs: List[pl.Expr] = [pl.col("total").sort(descending=True)] + \
+                 [pl.col(s).sort(descending=True) for s in seed_list] + \
+                 [pl.col("genome_name").sort(descending=False)]
+                 
+    wide_pa = wide_pa.sort(sort_exprs)
+    sorted_assembly_ids: List[str] = wide_pa.get_column("genome_id").to_list()
 
-# Retrieved protein_id
-fam_id_table = transform_proteinid(fam_id_table)
+    # Create an ordering dataframe to maintain strict structure downstream
+    order_df: pl.DataFrame = pl.DataFrame({
+        "assembly_id": sorted_assembly_ids, 
+        "order": range(len(sorted_assembly_ids))
+    })
 
-# Table with number
-patab = pd.crosstab(index=fam_id_table["genome_id"], columns=fam_id_table["seed"])
+    # 9. Format Long Table Output (final_table)
+    # Vectorized conditional color assignment (bypasses .iterrows())
+    final_long = full_pa.join(
+        seed_df.select(["seed", "color"]), on="seed", how="left"
+    ).with_columns(
+        pl.when(pl.col("PA") == 1)
+        .then(pl.col("color"))
+        .otherwise(pl.lit("#FFFFFF"))
+        .alias("color")
+    ).rename({
+        "genome_id": "assembly_id", 
+        "protein_id_list": "protein_id"
+    })
 
-# To add missing seed if not find
-seed_missing = [seed for seed in seed_list if seed not in patab.columns]
-patab.loc[:, seed_missing] = 0
+    # Apply strict sorting and output formatting
+    final_long = final_long.join(order_df, on="assembly_id").sort(["order", "seed"]).drop("order")
+    final_long = final_long.select([
+        "assembly_id", "genome_name", "seed", "PA", "color", "protein_id"
+    ]).fill_null("")
 
-patab = patab[seed_list].reset_index()
-# Add the genome name to the table in case needed
-patab = patab.merge(
-    fam_id_table[["genome_id", "genome_name"]].drop_duplicates(), on="genome_id"
-)
+    final_long.write_csv(snakemake.output.final_table, separator="\t")
 
-# Tmp tab for order genomes
-patab_tmp = patab.copy()
+    # 10. Format Wide Table Output (final_table_2)
+    wide_prot = full_pa.rename({"genome_id": "assembly_id"}).pivot(
+        values="protein_id_list",
+        index=["assembly_id", "genome_name"],
+        columns="seed"
+    ).fill_null("")
 
-# Find max value to change
-max_value = patab_tmp[seed_list].values.max()
+    wide_prot = wide_prot.join(order_df, on="assembly_id").sort("order").drop("order")
+    
+    # Enforce correct column schema
+    wide_cols: List[str] = ["assembly_id", "genome_name"] + seed_list
+    wide_prot = wide_prot.select(wide_cols)
 
-# Change value > 2 by 1
-patab_tmp = patab_tmp.replace(to_replace=range(2, max_value + 1), value=1)
+    wide_prot.write_csv(snakemake.output.final_table_2, separator="\t")
 
-# Create a temporary columns to know how many seed they have
-patab_tmp["total"] = patab_tmp[seed_list].sum(axis=1)
-
-# Sort the columns by seed_list and genomes name
-ascending_bool = [False] + [False] * len(seed_list) + [True]
-patab_tmp = patab_tmp.sort_values(
-    by=["total"] + seed_list + ["genome_name"], ascending=ascending_bool
-)
-
-patab = patab.loc[patab_tmp.index, :]
-
-patab = patab.melt(
-    id_vars=["genome_id", "genome_name"], var_name="seed", value_name="PA"
-)
-
-# Order the table by genome id to be more readable after
-patab = patab.set_index("genome_id").loc[patab.genome_id.unique(), :].reset_index()
-
-# Put color instead of number
-for index, row in patab.iterrows():
-    # Use the fact that 0 == False in python to test if it's 1 or 0
-    if row.PA:
-        patab.at[index, "color"] = seed_color_dict[row.seed]
-    else:
-        patab.at[index, "color"] = "#FFFFFF"  # White color
-
-patab = patab.merge(
-    fam_id_table[["genome_id", "seed", "protein_id"]],
-    on=["genome_id", "seed"],
-    how="left",
-)
-
-# Change genome_id to assembly_id
-patab = patab.rename(columns={"genome_id": "assembly_id"})
-
-print(patab)
-
-# save the table
-patab.to_csv(snakemake.output.final_table, sep="\t", index=False)
-
-# Because seems to be needed same table but in pivot format with the name of the protein in cells
-patab_table = patab.pivot_table(
-    index="assembly_id",
-    columns="seed",
-    values="protein_id",
-    aggfunc=proteins2csv,
-    sort=False,
-    dropna=False,
-).reset_index()
-
-fam_id_table = fam_id_table.rename(columns={"genome_id": "assembly_id"})
-
-patab_table = patab_table.merge(
-    fam_id_table[["assembly_id", "genome_name"]].drop_duplicates(), on="assembly_id"
-)
-
-patab_table[["assembly_id", "genome_name"] + seed_list].to_csv(
-    snakemake.output.final_table_2, sep="\t", index=False
-)
+if __name__ == "__main__":
+    main()

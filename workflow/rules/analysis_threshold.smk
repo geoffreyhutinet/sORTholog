@@ -6,18 +6,31 @@
 
 rule blast2threshold_table:
     input:
-        seed_file=os.path.join(OUTPUT_FOLDER, "databases", "seeds", "new_seeds.tsv"),
-        blast_out=os.path.join(
-            OUTPUT_FOLDER, "processing_files", "blast", "blastp--blast_evalue_1e-2.out"
+        aln = os.path.join(
+            OUTPUT_FOLDER, 
+            "results", 
+            SEARCH_ENGINE, 
+            "alignment.m8"
         ),
-        fnodes=os.path.join(
-            OUTPUT_FOLDER,
-            "processing_files",
-            "silix",
-            "modif",
-            "filtered_blast--{seed}_evalue_{eval}_cov_{coverage}_pid_{pid}.fnodes.flushed",
+        fnodes = os.path.join(
+            OUTPUT_FOLDER, 
+            "processing_files", 
+            "silix", 
+            "fnodes_files", 
+            "filtered_blast--{seed}_evalue_{eval}_cov_{coverage}_pid_{pid}.fnodes"
         ),
-        protein_file=proteinTable,
+        seed_file = os.path.join(
+            OUTPUT_FOLDER, 
+            "databases", 
+            "seeds", 
+            "verified_seeds.tsv"
+        ),
+        protein_table = os.path.join(
+            OUTPUT_FOLDER, 
+            "databases", 
+            "all_taxid", 
+            "protein_table.ipc"
+        ),
     output:
         os.path.join(
             OUTPUT_FOLDER,

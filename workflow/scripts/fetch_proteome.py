@@ -1,305 +1,250 @@
+"""
+Fetches reference proteomes from the NCBI database based on user-provided 
+taxonomic IDs. It expands input taxids to include all descendant taxa, 
+batches the downloads to accommodate NCBI API limits, and retrieves the 
+corresponding protein FASTA files and assembly metadata. Finally, it 
+concatenates all retrieved sequences into a single FASTA file while 
+modifying sequence headers to map uniquely to their respective genome assemblies.
+
+*Optimization Note:* Tabular outputs (taxid lists, metadata, and protein tables)
+are serialized using Arrow IPC (the Polars zero-copy equivalent of Pickling) 
+to drastically reduce disk I/O and memory overhead for downstream rules.
+"""
 import shlex
 import os
 import sys
 import gzip
 import subprocess
-import pandas as pd
+import polars as pl
 import numpy as np
 from ete3 import NCBITaxa
 from Bio import SeqIO
 import ncbi_genome_download as ngd
+from typing import List
 
 ##########################################################################
 
-
 def get_cmdline_ndg(
-    section,
-    flat_output,
-    file_formats,
-    assembly_levels,
-    output,
-    metadata_table,
-    taxids,
-    groups,
-    refseq_categories,
-    parallel,
-):
+    section: str, 
+    flat_output: bool, 
+    file_formats: str, 
+    assembly_levels: str, 
+    output: str, 
+    metadata_table: str, 
+    taxids: List[str], 
+    groups: str, 
+    refseq_categories: str, 
+    parallel: int
+) -> None:
     """
-    Launch the software in cmdline instead of function
+    Launch ncbi-genome-download software via command line subprocess.
+    
+    Args:
+        section (str): NCBI section (e.g., 'refseq' or 'genbank').
+        flat_output (bool): If True, downloads files without creating taxonomic directories.
+        file_formats (str): Formats to download (e.g., 'protein-fasta').
+        assembly_levels (str): Desired assembly levels (e.g., 'all', 'complete').
+        output (str): Output directory path.
+        metadata_table (str): Path to write the assembly summary output.
+        taxids (List[str]): List of taxonomic IDs to download.
+        groups (str): Taxonomic groups (e.g., 'bacteria', 'viral').
+        refseq_categories (str): Reference sequence categories.
+        parallel (int): Number of parallel processes to use.
     """
-
     python_version = sys.version.split(".")[0]
     ncbi_genome_download = ngd.__file__.replace("init", "main")
 
+    cmd_line = f"python{python_version} {ncbi_genome_download} -s {section} -F {file_formats} -l {assembly_levels} -o {output} -p {parallel} -m {metadata_table} -R {refseq_categories} --uri https://ftp.ncbi.nlm.nih.gov/genomes -t {','.join(taxids)} {groups}"
     if flat_output:
-        cmd_line = f"python{python_version} {ncbi_genome_download} -s {section} -F {file_formats}\
-                                      -l {assembly_levels} --flat-output\
-                                      -o {output} -p {parallel}\
-                                      -m {metadata_table} -R {refseq_categories}\
-                                      --uri https://ftp.ncbi.nlm.nih.gov/genomes\
-                                      -t {','.join(taxids)} {groups}"
-    else:
-        cmd_line = f"python{python_version} {ncbi_genome_download} -s {section} -F {file_formats}\
-                                      -l {assembly_levels}\
-                                      -o {output} -p {parallel}\
-                                      -m {metadata_table} -R {refseq_categories}\
-                                      --uri https://ftp.ncbi.nlm.nih.gov/genomes\
-                                      -t {','.join(taxids)} {groups}"
+        cmd_line = cmd_line.replace(f"-l {assembly_levels}", f"-l {assembly_levels} --flat-output")
 
-    cmd_line = cmd_line.replace(" " * 37, "")
-
-    print("---------------------------------")
     print(f"INFO:: Cmdline used = {cmd_line}")
-    print(f"Length of the cmdlin: {len(cmd_line)}")
-    print("---------------------------------")
-
-    subprocess.run(shlex.split(cmd_line))
-    return
-
+    subprocess.run(shlex.split(cmd_line), check=True)
 
 ##########################################################################
 
-
-def find_NCBIgroups(taxid, ncbi):
+def find_NCBIgroups(taxid: int, ncbi: NCBITaxa) -> str:
     """
-    Infer taxid groups
+    Infer broad taxonomic groups based on a specific taxid's lineage.
+    
+    Args:
+        taxid (int): NCBI Taxonomic ID.
+        ncbi (NCBITaxa): Instantiated ete3 NCBITaxa database object.
+        
+    Returns:
+        str: The inferred generic NCBI group (e.g., 'bacteria', 'fungi').
     """
-
     lineage = ncbi.get_lineage(taxid)
     names = ncbi.get_taxid_translator(lineage)
     names = [names[taxid] for taxid in lineage]
 
-    protazoa = {
-        "Cryptophyceae",
-        "Apusozoa",
-        "Amoebozoa",
-        "Haptista",
-        "Metamonada",
-        "Discoba",
-        "Sar",
-    }
+    protozoa = {"Cryptophyceae", "Apusozoa", "Amoebozoa", "Haptista", "Metamonada", "Discoba", "Sar"}
 
-    if "etagenomes" in ",".join(names):
-        print(lineage)
-
-    if "metagenomes" in names:
-        return "metagenomes"
-    elif "Archaea" in names:
-        return "archaea"
-    elif "Bacteria" in names:
-        return "bacteria"
-    elif "Fungi" in names:
-        return "fungi"
-    elif "Viruses" in names:
-        return "viral"
-    elif "Viridiplantae" in names or "Rhodophyta" in names:
-        return "plant"
-    elif protazoa.intersection(set(names)):
-        return "protazoa"
+    if "metagenomes" in names: return "metagenomes"
+    elif "Archaea" in names: return "archaea"
+    elif "Bacteria" in names: return "bacteria"
+    elif "Fungi" in names: return "fungi"
+    elif "Viruses" in names: return "viral"
+    elif "Viridiplantae" in names or "Rhodophyta" in names: return "plant"
+    elif protozoa.intersection(set(names)): return "protozoa"
     elif "Opisthokonta" in names:
         if "Vertebrata" in names:
-            if "Mammalia" in names:
-                return "vertebrate_mammalian"
-            else:
-                return "vertebrate_other"
-        else:
-            return "invertebrate"
-    else:
-        return "all"
-
+            return "vertebrate_mammalian" if "Mammalia" in names else "vertebrate_other"
+        return "invertebrate"
+    return "all"
 
 ##########################################################################
 
-
-def infer_ngs_groups(df_taxid, ncbi):
+def infer_ngs_groups(df_taxid: pl.DataFrame, ncbi: NCBITaxa) -> pl.DataFrame:
     """
-    Infer taxid ngs option if not in taxid
+    Infer the correct NCBI genome downloading groups for the provided taxonomies.
+    
+    Args:
+        df_taxid (pl.DataFrame): Polars DataFrame containing input TaxIds.
+        ncbi (NCBITaxa): Instantiated ete3 NCBITaxa database object.
+        
+    Returns:
+        pl.DataFrame: The annotated DataFrame with an 'NCBIGroups' column.
     """
-
-    if snakemake.config["ndg_options"]["groups"] != "all":
-        if "NCBIGroups" not in df_taxid:
-            df_taxid["NCBIGroups"] = snakemake.config["ndg_options"]["groups"]
-        elif df_taxid.NCBIGroups.isnull().any():
-            df_taxid.loc[df_taxid.NCBIGroups.isnull(), "NCBIGroups"] = snakemake.config[
-                "ndg_options"
-            ]["groups"]
-
+    config_groups = snakemake.config["ndg_options"]["groups"]
+    
+    if config_groups != "all":
+        df_taxid = df_taxid.with_columns(pl.lit(config_groups).alias("NCBIGroups"))
     else:
-        if "NCBIGroups" not in df_taxid:
-            for index, row in df_taxid.iterrows():
-                df_taxid.at[index, "NCBIGroups"] = find_NCBIgroups(row.TaxId, ncbi)
-        elif df_taxid.NCBIGroups.isnull().any():
-            sub_df = df_taxid.loc[df_taxid.NCBIGroups.isnull()]
-            df_taxid = df_taxid.astype(str)
-            for index, row in sub_df.iterrows():
-                df_taxid.at[index, "NCBIGroups"] = find_NCBIgroups(row.TaxId, ncbi)
-
+        if "NCBIGroups" not in df_taxid.columns:
+            # Vectorized mapping of taxonomy groups
+            groups = [find_NCBIgroups(tid, ncbi) for tid in df_taxid.get_column("TaxId")]
+            df_taxid = df_taxid.with_columns(pl.Series("NCBIGroups", groups))
+        else:
+            # Fill missing groups conditionally
+            df_taxid = df_taxid.with_columns(
+                pl.when(pl.col("NCBIGroups").is_null() | (pl.col("NCBIGroups") == ""))
+                .then(pl.Series([find_NCBIgroups(tid, ncbi) for tid in df_taxid.get_column("TaxId")]))
+                .otherwise(pl.col("NCBIGroups"))
+                .alias("NCBIGroups")
+            )
     return df_taxid
 
-
 ##########################################################################
 
-
-def fetch_seq_assembly(mygroup, assembly_final_df, keyargs):
+def main() -> None:
     """
-    Function that will fetch the genome from the taxid in group and
-    concat the assembly that is created by ngs
+    Main execution function for the NCBI proteome fetching script.
+    Utilizes Polars for memory-efficient batch processing.
     """
-
-    keyargs["taxids"] = [str(taxid) for taxid in mygroup.TaxId.tolist()]
-
-    # ngd.download(**keyargs)
-    get_cmdline_ndg(**keyargs)
-
-    # Test if we download genomes else return assembly_final_df
-    if os.path.isfile(snakemake.output.assembly_output):
-        # Read the information about the assembly and concatenate with previous one
-        tmp_assembly = pd.read_table(snakemake.output.assembly_output)
-
-        # Remove the file
-        os.remove(snakemake.output.assembly_output)
-
-        return pd.concat([assembly_final_df, tmp_assembly])
-    else:
-        return assembly_final_df
-
-
-##########################################################################
-
-
-def main():
-    """
-    Here I define a main function because the library multiprocess
-    bug sometime when it is not this format of script
-    """
-
-    # The hard limit imposed by the current configuration on internet they seems to say that is always the value
-    # hard_limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
     hard_limit = 131072
-
-    # If never done, will download the last version of NCBI Taxonomy dump and create the SQL database
     ncbi = NCBITaxa()
-
-    # To update the database
     if snakemake.params.update_db:
         ncbi.update_taxonomy_database()
-
-    # If wanted the taxdump could be remove after the database is created
     if os.path.isfile("taxdump.tar.gz"):
         os.remove("taxdump.tar.gz")
 
-    taxid_df = pd.read_table(snakemake.input[0])
+    taxid_df = pl.read_csv(snakemake.input[0], separator="\t")
     taxid_df = infer_ngs_groups(taxid_df, ncbi)
 
-    new_taxid_df = pd.DataFrame()
-
-    ### Amelioration purposes : Seems we could parse line per line the taxid file without loading it
-    # For each item in the taxid file, check the lastest descendant taxa from the taxid
-    # If a taxid doesn't exist, it is not added in the dataframe
-    for index, row in taxid_df.iterrows():
+    # 1. Expand taxonomies using native python lists (prevents O(N^2) memory reallocation)
+    taxid_records = []
+    for row in taxid_df.iter_rows(named=True):
         try:
-            list_taxid = ncbi.get_descendant_taxa(row.TaxId)
-
-            tmp_df = pd.DataFrame({"TaxId": list_taxid, "NCBIGroups": row.NCBIGroups})
-
-            new_taxid_df = pd.concat([new_taxid_df, tmp_df])
+            descendants = ncbi.get_descendant_taxa(row["TaxId"])
+            taxid_records.extend([{"TaxId": d, "NCBIGroups": row["NCBIGroups"]} for d in descendants])
         except ValueError:
             pass
 
-    # Drop duplicate in case user have multiple time the same taxonomic id
-    new_taxid_df.drop_duplicates("TaxId", inplace=True)
-    new_taxid_df.to_csv(snakemake.output.new_taxid_file, index=False, sep="\t")
+    # Build unique DataFrame strictly ONCE at the end
+    new_taxid_df = pl.DataFrame(taxid_records).unique(subset=["TaxId"])
+    # BINARY SERIALIZATION: Write as IPC instead of TSV
+    new_taxid_df.write_ipc(snakemake.output.new_taxid_file)
 
-    # Dictionnary of all the option of ncbi_genome_download
+    # Temporary TSV required by ncbi-genome-download (it cannot write IPC natively)
+    temp_metadata_tsv = f"{snakemake.output.assembly_output}.tmp.tsv"
+
     keyargs = {
         "section": snakemake.params.section,
         "file_formats": "protein-fasta",
         "flat_output": True,
         "output": snakemake.params.output_database_folder,
         "parallel": snakemake.threads,
-        "metadata_table": snakemake.output.assembly_output,
+        "metadata_table": temp_metadata_tsv,
         "assembly_levels": snakemake.params.assembly_levels,
         "refseq_categories": snakemake.params.refseq_categories,
     }
 
-    # Create a dataframe that will contains all the assembly info
-    assembly_final_df = pd.DataFrame()
-
-    # If think it is better to search for all the same NCBI groups in the same time as the function can be parallized
-    for NCBIgroup, group in new_taxid_df.groupby("NCBIGroups"):
-        # Set the NCBI group
+    # 2. Batch download sequence assemblies
+    metadata_dfs = []
+    for NCBIgroup_key, group_df in new_taxid_df.group_by("NCBIGroups"):
+        # Fix for Polars 1.0+ returning group keys as tuples
+        NCBIgroup = NCBIgroup_key[0] if isinstance(NCBIgroup_key, tuple) else NCBIgroup_key
         keyargs["groups"] = NCBIgroup
-
-        # Test if the number of TaxId is inferior to the soft limit imposed by the current configuration
-
-        # This calculation is the size all the taxid merge together + the comma included there for ncbi_genome_download
-        all_len = group.TaxId.astype("string").apply(len)
-        len_max = all_len.sum() + group.shape[0]
+        
+        # Calculate maximum string buffer required (Updated pl.Utf8 to pl.String)
+        taxid_strings = group_df.get_column("TaxId").cast(pl.String)
+        all_len = taxid_strings.str.len_bytes()
+        len_max = all_len.sum() + group_df.height
 
         if hard_limit < len_max:
-            # Here 10000 is the size of the cmdline even if the cmdline is smaller
             number_of_file = (hard_limit - 1000) / (all_len.max() + 1)
-            batch_group = np.arange(group.shape[0]) // number_of_file
-
-            for index, batch in group.groupby(batch_group):
-                assembly_final_df = fetch_seq_assembly(
-                    batch, assembly_final_df, keyargs
-                )
+            batch_size = int(group_df.height // number_of_file) + 1
+            
+            for i in range(0, group_df.height, batch_size):
+                batch_df = group_df.slice(i, batch_size)
+                # Updated pl.Utf8 to pl.String
+                keyargs["taxids"] = batch_df.get_column("TaxId").cast(pl.String).to_list()
+                get_cmdline_ndg(**keyargs)
+                if os.path.isfile(temp_metadata_tsv):
+                    metadata_dfs.append(pl.read_csv(temp_metadata_tsv, separator="\t"))
+                    os.remove(temp_metadata_tsv)
         else:
-            assembly_final_df = fetch_seq_assembly(group, assembly_final_df, keyargs)
+            keyargs["taxids"] = taxid_strings.to_list()
+            get_cmdline_ndg(**keyargs)
+            if os.path.isfile(temp_metadata_tsv):
+                metadata_dfs.append(pl.read_csv(temp_metadata_tsv, separator="\t"))
+                os.remove(temp_metadata_tsv)
 
-    # Remove last column because the file doesn't exist at the end
-    assembly_final_df.iloc[:, :-1].to_csv(
-        snakemake.output.assembly_output, index=False, sep="\t"
-    )
+    # Compile all downloaded assembly metadata into one dataframe
+    if metadata_dfs:
+        assembly_final_df = pl.concat(metadata_dfs)
+        
+        # Safely drop dummy columns (from trailing tabs) without deleting valid data like 'local_filename'
+        cols_to_drop = [col for col in assembly_final_df.columns if col == "" or col.startswith("Unnamed")]
+        if cols_to_drop:
+            assembly_final_df = assembly_final_df.drop(cols_to_drop)
+            
+        # Hard safety check to catch if NCBI metadata formats change again
+        if "local_filename" not in assembly_final_df.columns:
+            sys.exit(f"ERROR: 'local_filename' column missing from NCBI metadata. Columns found: {assembly_final_df.columns}")
+            
+        # BINARY SERIALIZATION: Write as IPC instead of TSV
+        assembly_final_df.write_ipc(snakemake.output.assembly_output)
+    else:
+        sys.exit("ERROR: No assemblies downloaded. Please check NCBI Taxonomy groups and IDs.")
 
-    # Now handeling the last step that is concatenate the fasta files downloaded
-    columns_protein_file = [
-        "protein_id",
-        "protein_description",
-        "genome_name",
-        "genome_id",
-        "length",
-    ]
+    # 3. Concatenate FASTAs and generate tabular protein mapping
+    protein_records = []
+    with open(snakemake.output.fasta_final, "w") as fasta_file:
+        for row in assembly_final_df.iter_rows(named=True):
+            local_file = row["local_filename"]
+            if os.path.isfile(local_file):
+                with gzip.open(local_file, "rt") as handle:
+                    for protein in SeqIO.parse(handle, "fasta"):
+                        desc_split = protein.description.split(" [")[0].split(" ")[1:]
+                        protein.id = f"{protein.id}--{row['assembly_accession']}"
+                        
+                        protein_records.append({
+                            "protein_id": protein.id,
+                            "protein_description": " ".join(desc_split),
+                            "genome_name": row["organism_name"],
+                            "genome_id": row["assembly_accession"],
+                            "length": len(protein.seq)
+                        })
+                        SeqIO.write(protein, fasta_file, "fasta")
+                os.remove(local_file)
 
-    with open(snakemake.output.output_table_protein, "wt") as protein_file:
-        header_prot = "\t".join(columns_protein_file)
-        protein_file.write(f"{header_prot}\n")
-
-        with open(snakemake.output.fasta_final, "w") as fasta_file:
-            for index, genome in assembly_final_df.iterrows():
-                # Test if file exists before
-                if os.path.isfile(genome.local_filename):
-                    with gzip.open(genome.local_filename, "rt") as handle:
-                        parser = SeqIO.parse(handle, "fasta")
-
-                        for protein in parser:
-                            description_split = protein.description.split(" [")
-
-                            # To avoid duplicate name of proteins between close genomes
-                            protein.id = f"{protein.id}--{genome.assembly_accession}"
-
-                            protein_id = protein.id
-                            protein_desciption = " ".join(
-                                description_split[0].split(" ")[1:]
-                            )
-                            genome_name = genome.organism_name
-                            genome_id = genome.assembly_accession
-                            length = len(protein.seq)
-
-                            line_prot = f"{protein_id}\t{protein_desciption}\t{genome_name}\t{genome_id}\t{length}\n"
-                            protein_file.write(line_prot)
-
-                            SeqIO.write(protein, fasta_file, "fasta")
-
-                    # Here to save space I decided to remove the file avec concatenation
-                    os.remove(genome.local_filename)
-    return
-
+    # BINARY SERIALIZATION: Write mapped protein table via IPC for max I/O speed
+    pl.DataFrame(protein_records).write_ipc(snakemake.output.output_table_protein)
 
 ##########################################################################
 
 if __name__ == "__main__":
-    # Put error and out into the log file
     sys.stderr = sys.stdout = open(snakemake.log[0], "w")
     main()

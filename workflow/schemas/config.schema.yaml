@@ -46,6 +46,10 @@ properties:
 
   hmm_profiles:
     type: string
+    
+  search engine: 
+    type: string
+    enum: ["diamond", "blast", "mmseq2"]
 
   default_blast_options:
     type: object
@@ -139,6 +143,7 @@ required:
   - seed
   - project_name
   - output_folder
+  - search_engine
   - default_psiblast_options
   - default_blast_options
   - ndg_options
