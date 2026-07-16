@@ -53,7 +53,7 @@ rule psiblast:
 #         ),
 #     output:
 #         blast_out=os.path.join(
-#             OUTPUT_FOLDER, "processing_files", "blast", "blastp--blast_evalue_1e-2.out"
+#             OUTPUT_FOLDER, "processing_files", "blast", "alignment.m8"
 #         ),
 #     log:
 #         os.path.join(OUTPUT_FOLDER, "logs", "blast", "blast.log"),

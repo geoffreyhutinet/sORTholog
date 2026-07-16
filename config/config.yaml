@@ -80,7 +80,7 @@ default_hmmsearch_options:
 ####################
 
 # Select seach engine: diamond, mmseqs2, or blast
-search_engine: "mmseqs2"
+search_engine: "diamond"
 
 # Blast option if not given in seeds.tsv
 default_blast_options:

@@ -256,6 +256,7 @@ validate(seed_table, schema="../schemas/seeds.schema.yaml")
 
 ##########################################################################
 
+taxid = []
 if "taxid" in config and os.path.isfile(config["taxid"]):
     # path to taxonomic id to search seeds in (TSV format, columns: TaxId, NCBIGroups)
     taxid = config["taxid"]
@@ -458,7 +459,7 @@ if config["speedup"]:
         )
 else:
     speedup = merge_db
-    tsv_prot = ""
+    tsv_prot = []
 
 if "default_threshold" in config:
     round_value=config["default_threshold"]["round_value"]

@@ -1,32 +1,63 @@
-from Bio import SeqIO
+"""
+Optimized FASTA Reducer.
+Filters a massive target proteome FASTA down to a subset of sequences 
+based on a tabular list of prior hits. If no list is provided (speed_up is off),
+it automatically bypasses reduction and copies the database.
+"""
 import sys
+import shutil
+import polars as pl
+from Bio import SeqIO
 
-# Put error and out into the log file
+# Redirect standard out and errors to the Snakemake log file
 sys.stderr = sys.stdout = open(snakemake.log[0], "w")
 
-# Get all the proteins of the database inside a dict-like structure
-all_index_fasta = SeqIO.index(snakemake.input.protein_fasta, "fasta")
+def main() -> None:
+    # Safely extract the input FASTA file path
+    in_fasta = snakemake.input.protein_fasta
+    input_fasta = in_fasta if isinstance(in_fasta, str) else in_fasta[0]
+    output_fasta = snakemake.output.fasta
 
-# List of possible truncatenated ids
-list_cutname = []
+    # 1. BYPASS LOGIC: If no filter list was provided, just copy the file
+    if not hasattr(snakemake.input, "list_all_prot") or not snakemake.input.list_all_prot:
+        print("INFO: No prior filter list provided (speed_up is off).")
+        print(f"INFO: Bypassing reduction and copying {input_fasta} directly to output...")
+        shutil.copyfile(input_fasta, output_fasta)
+        print("SUCCESS: Database bypass complete.")
+        return
 
-# Read line by line the protein table hit without loading it in memory
-with open(snakemake.input.list_all_prot, "rt") as r_file:
-    with open(snakemake.output.fasta, "wt") as w_file:
-        for line in r_file:
-            if not line.startswith("protein_id"):
-                tmp_line = line.split()
-                proteins_of_interest = tmp_line[0]
+    # 2. REDUCTION LOGIC: Load the required IDs
+    in_list = snakemake.input.list_all_prot
+    filter_file = in_list if isinstance(in_list, str) else in_list[0]
+    
+    print(f"INFO: Loading allowed protein IDs from {filter_file}...")
+    
+    # Read the TSV (infer_schema_length=0 treats all columns as strings safely)
+    df = pl.read_csv(filter_file, separator="\t", infer_schema_length=0)
+    
+    # Intelligently find the column containing the sequence IDs
+    if "sseqid" in df.columns:
+        target_ids = set(df.get_column("sseqid").to_list())
+    elif "protein_id" in df.columns:
+        target_ids = set(df.get_column("protein_id").to_list())
+    else:
+        # Fallback: Assume the very first column contains the IDs
+        target_ids = set(df.to_series(0).to_list())
+        
+    print(f"INFO: Found {len(target_ids)} unique valid IDs.")
+    
+    # 3. FAST FILTERING: Stream and filter the FASTA
+    print(f"INFO: Filtering {input_fasta}...")
+    written_count = 0
+    
+    with open(output_fasta, "w") as out_handle:
+        for record in SeqIO.parse(input_fasta, "fasta"):
+            # Check if the sequence ID exists in our allowed set
+            if record.id in target_ids:
+                SeqIO.write(record, out_handle, "fasta")
+                written_count += 1
+                
+    print(f"SUCCESS: Wrote {written_count} sequences to {output_fasta}")
 
-                if proteins_of_interest in all_index_fasta:
-                    SeqIO.write(all_index_fasta[proteins_of_interest], w_file, "fasta")
-                else:
-                    list_cutname.append(proteins_of_interest)
-
-        # Now parse the file to get the trucatenate fasta sequences
-        parser = SeqIO.parse(snakemake.input.protein_fasta, "fasta")
-
-        for prot in parser:
-            for cutname in list_cutname:
-                if prot.id.startswith(cutname):
-                    SeqIO.write(prot, w_file, "fasta")
+if __name__ == "__main__":
+    main()

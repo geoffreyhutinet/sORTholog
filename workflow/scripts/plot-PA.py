@@ -74,7 +74,7 @@ patab_dtypes = {
 }
 
 patab = pd.read_table(snakemake.input.final_table, dtype=patab_dtypes)
-patab.fillna("", inplace=True)
+patab = patab.astype(object).fillna("")
 
 # Dict position genomes and gene
 list_genome = patab.assembly_id.unique().tolist()

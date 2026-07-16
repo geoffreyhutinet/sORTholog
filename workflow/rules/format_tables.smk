@@ -103,16 +103,16 @@ rule prepare_for_silix:
     input:
         seed_file=os.path.join(OUTPUT_FOLDER, "databases", "seeds", "new_seeds.tsv"),
         blast_out=os.path.join(
-            OUTPUT_FOLDER, "processing_files", "blast", "blastp--blast_evalue_1e-2.out"
+            OUTPUT_FOLDER, "processing_files", SEARCH_ENGINE, "alignment.m8"
         ),
     output:
         expand(
             os.path.join(
                 OUTPUT_FOLDER,
                 "processing_files",
-                "blast",
-                "split_blast_out",
-                "filtered_blast--{gene_constrains}.m8",
+                SEARCH_ENGINE,
+                "split_alignments",
+                "filtered_alignment--{gene_constrains}.m8",
             ),
             gene_constrains=gene_constrains,
         ),
@@ -135,14 +135,14 @@ rule prepare_for_silix:
 ##########################################################################
 
 
-rule find_family:
+rule silix_find_family:
     input:
         fnodes=os.path.join(
             OUTPUT_FOLDER,
             "processing_files",
             "silix",
             "fnodes_files",
-            "filtered_blast--{seed}_evalue_{eval}_cov_{coverage}_pid_{pid}.fnodes",
+            "filtered_alignment--{seed}_evalue_{eval}_cov_{coverage}_pid_{pid}.fnodes",
         ),
         seed_file=os.path.join(OUTPUT_FOLDER, "databases", "seeds", "new_seeds.tsv"),
     output:
@@ -150,24 +150,63 @@ rule find_family:
             OUTPUT_FOLDER,
             "processing_files",
             "silix",
-            "modif",
-            "filtered_blast--{seed}_evalue_{eval}_cov_{coverage}_pid_{pid}.fnodes.flushed",
+            "clusters_per_seed",
+            "filtered_alignment--{seed}_evalue_{eval}_cov_{coverage}_pid_{pid}.fnodes.flushed",
         ),
     log:
         os.path.join(
             OUTPUT_FOLDER,
             "logs",
+            "format_table",
             "find_family",
             "{seed}_evalue_{eval}_cov_{coverage}_pid_{pid}.find_family.log",
         ),
     conda:
         "../envs/pandas_plots.yaml"
     script:
-        "../scripts/find_family.py"
+        "../scripts/silix_find_family.py"
 
 
 ##########################################################################
 ##########################################################################
+
+
+rule mmseqs2_find_family:
+    """
+    Extracts the specific clusters containing our seeds from the massive all-vs-all MMseqs2 network.
+    Outputs individual .fnodes.flushed files directly to the unified folder so make_patab can ingest them seamlessly.
+    """
+    input:
+        clusters = os.path.join(OUTPUT_FOLDER, "processing_files", "mmseqs2", "clusters.tsv"),
+        seeds = os.path.join(OUTPUT_FOLDER, "databases", "seeds", "new_seeds.tsv")
+    output:
+        expand(
+          os.path.join(
+            OUTPUT_FOLDER, 
+            "processing_files",
+            "mmseqs2", 
+            "clusters_per_seed", 
+            "filtered_alignment--{gene_constrains}.fnodes.flushed"
+          ),
+          gene_constrains=gene_constrains,
+        ),
+
+    params:
+        out_dir = os.path.join(OUTPUT_FOLDER, "processing_files", "mmseqs2", "clusters_per_seed"),
+        e_val = config["default_blast_options"]["e_val"],
+        cov = config["default_blast_options"]["cov"],
+        pid = config["default_blast_options"]["pid"]
+    log:
+        os.path.join(OUTPUT_FOLDER, "logs", "format_table", "mmseqs_find_family.log")
+    conda:
+        "../envs/pandas_plots.yaml"  # Reusing your environment with Polars
+    script:
+        "../scripts/mmseqs2_find_family.py"
+        
+        
+##########################################################################
+##########################################################################
+
 
 
 rule make_PA_table:
@@ -175,20 +214,15 @@ rule make_PA_table:
         seed_file=os.path.join(OUTPUT_FOLDER, "databases", "seeds", "new_seeds.tsv"),
         #protein_table=proteinTable,
         protein_table = os.path.join(OUTPUT_FOLDER, "databases", "all_taxid", "protein_table.ipc"),
-        fnodes= (
-          [os.path.join(OUTPUT_FOLDER, "processing_files", "mmseqs", "clusters.tsv")] 
-          if SEARCH_ENGINE == "mmseqs2"
-          else
-            expand(
-                os.path.join(
-                    OUTPUT_FOLDER,
-                    "processing_files",
-                    "silix",
-                    "modif",
-                    "filtered_blast--{gene_constrains}.fnodes.flushed",
-                ),
-                gene_constrains=gene_constrains,
+        fnodes= expand(
+            os.path.join(
+                OUTPUT_FOLDER,
+                "processing_files",
+                "mmseqs2" if SEARCH_ENGINE=="mmseqs2" else "silix",
+                "clusters_per_seed",
+                "filtered_alignment--{gene_constrains}.fnodes.flushed",
             ),
+            gene_constrains=gene_constrains,
         ),
     output:
         final_table=report(
