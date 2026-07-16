@@ -1,114 +1,63 @@
-rule mmseqs_create_targetdb:
-    """
-    Converts target proteomes into an MMseqs2 highly optimized database.
-    """
-    input:
-        fasta = os.path.join(OUTPUT_FOLDER, "databases", "merge_fasta", "all_proteins.fasta")
-    output:
-        db = os.path.join(OUTPUT_FOLDER, "databases", "mmseqs", "targetDB")
-    log:
-        os.path.join(OUTPUT_FOLDER, "logs", "mmseqs_createdb.log")
-    threads: 8
-    conda:
-        "../envs/mmseqs2.yaml"
-    shell:
-        """
-        mmseqs createdb {input.fasta} {output.db} -c 1 --threads {threads} > {log} 2>&1
-        """
+"""
+Executes the entire MMseqs2 pipeline (DB creation, search, and clustering) 
+in a single fused rule to eliminate intermediate file bloat and chunking issues.
+"""
 
-rule mmseqs_create_querydb:
+rule mmseqs2:
     """
-    Converts the seed sequences into an MMseqs2 highly optimized database.
-    Required for both searching and clustering steps.
-    """
-    input:
-        fasta = os.path.join(OUTPUT_FOLDER, "databases", "seeds", "seeds.fasta")
-    output:
-        db = os.path.join(OUTPUT_FOLDER, "databases", "mmseqs", "queryDB")
-    log:
-        os.path.join(OUTPUT_FOLDER, "logs", "mmseqs_create_querydb.log")
-    threads: 2
-    conda:
-        "../envs/mmseqs2.yaml"
-    shell:
-        """
-        mmseqs createdb {input.fasta} {output.db} --threads {threads} > {log} 2>&1
-        """
-
-rule mmseqs_search:
-    """
-    Natively enforces E-value, percent identity, and coverage without external Python parsing.
+    Unified rule that handles everything from raw FASTA to final TSVs.
+    Natively enforces E-value, percent identity, and coverage.
     """
     input:
-        query_db = os.path.join(OUTPUT_FOLDER, "databases", "mmseqs", "queryDB"),
-        target_db = os.path.join(OUTPUT_FOLDER, "databases", "mmseqs", "targetDB")
+        fasta = os.path.join(OUTPUT_FOLDER, "databases", "merge_fasta", "all_protein_with_seeds.fasta")
     output:
-        aln_db = temp(os.path.join(OUTPUT_FOLDER, "databases", "mmseqs", "alignmentDB")),
-        aln_tsv = os.path.join(OUTPUT_FOLDER, "processing_files", "mmseqs2", "alignment.m8")
+        aln_tsv = os.path.join(OUTPUT_FOLDER, "processing_files", "mmseqs2", "alignment.m8"),
+        cluster_tsv = os.path.join(OUTPUT_FOLDER, "processing_files", "mmseqs2", "clusters.tsv")
     params:
-        tmp_dir = os.path.join(OUTPUT_FOLDER, "processing_files", "mmseqs", "tmp"),
+        tmp_dir = os.path.join(OUTPUT_FOLDER, "processing_files", "mmseqs", "pipeline_tmp"),
         e_val = config["default_blast_options"]["e_val"],
         pid = config["default_blast_options"]["pid"],
         cov = config["default_blast_options"]["cov"],
-        cov_mode = 0  # 0: alignment length covers X% of query AND target (matches Silix 'mean')
+        cov_mode = 0  # 0: alignment length covers X% of query AND target
     threads: 16
     resources:
         mem_mb = 16000
     log:
-        os.path.join(OUTPUT_FOLDER, "logs", "mmseqs_search.log")
+        os.path.join(OUTPUT_FOLDER, "logs", "mmseqs2", "mmseqs_pipeline.log")
     conda:
         "../envs/mmseqs2.yaml"
     shell:
         """
-        mkdir -p {params.tmp_dir}
+        # 1. Setup a clean sandbox
+        rm -rf {params.tmp_dir}
+        mkdir -p {params.tmp_dir}/workspace
         
-        # 1. High-speed search with native coverage/identity filtering
-        mmseqs search {input.query_db} {input.target_db} {output.aln_db} {params.tmp_dir} \
+        # 2. Create a unified database containing both Seeds and Target Proteomes
+        mmseqs createdb {input.fasta} {params.tmp_dir}/unifiedDB --threads {threads} > {log} 2>&1
+        
+        # 3. Perform True All-vs-All Search
+        mmseqs search {params.tmp_dir}/unifiedDB {params.tmp_dir}/unifiedDB {params.tmp_dir}/alnDB {params.tmp_dir}/workspace \
             -e {params.e_val} \
             --min-seq-id {params.pid} \
             -c {params.cov} \
             --cov-mode {params.cov_mode} \
-            --threads {threads} > {log} 2>&1
-            
-        # 2. Convert raw MMseqs DB to standard TSV format for downstream Polars steps
-        mmseqs createtsv {input.query_fasta} {input.target_db} {output.aln_db} {output.aln_tsv} \
             --threads {threads} >> {log} 2>&1
             
-        rm -rf {params.tmp_dir}
-        """
-
-rule mmseqs_cluster:
-    """ 
-    Uses connected-component clustering directly on the filtered MMseqs2 alignment graph.
-    """
-    input:
-        aln_db = os.path.join(OUTPUT_FOLDER, "databases", "mmseqs", "alignmentDB"),
-        query_db = os.path.join(OUTPUT_FOLDER, "databases", "mmseqs", "queryDB"),
-        target_db = os.path.join(OUTPUT_FOLDER, "databases", "mmseqs", "targetDB")
-    output:
-        cluster_db = os.path.join(OUTPUT_FOLDER, "databases", "mmseqs", "clusterDB"),
-        cluster_tsv = os.path.join(OUTPUT_FOLDER, "processing_files", "mmseqs", "clusters.tsv") 
-    params:
-        tmp_dir = os.path.join(OUTPUT_FOLDER, "processing_files", "mmseqs", "tmp_cluster")
-    threads: 16
-    conda:
-        "../envs/mmseqs2.yaml"
-    shell:
-        """
-        mkdir -p {params.tmp_dir}
-        
-        # 1. Cluster based on the pre-filtered alignments
-        mmseqs clust {input.query_db} {input.aln_db} {output.cluster_db} {params.tmp_dir} \
+        # 4. Export the complete Target-to-Target alignment network for downstream SSN Python scripts
+        mmseqs createtsv {params.tmp_dir}/unifiedDB {params.tmp_dir}/unifiedDB {params.tmp_dir}/alnDB {output.aln_tsv} \
+            --threads {threads} >> {log} 2>&1
+            
+        # 5. Cluster the true all-vs-all graph
+        mmseqs clust {params.tmp_dir}/unifiedDB {params.tmp_dir}/alnDB {params.tmp_dir}/clusterDB \
             --cluster-mode 1 \
-            --threads {threads}
+            --threads {threads} >> {log} 2>&1
             
-        # 2. Convert to raw TSV format
-        mmseqs createtsv {input.query_db} {input.query_db} {output.cluster_db} {output.cluster_tsv}.tmp \
-            --threads {threads}
+        # 6. Convert Clusters to raw TSV format and flip columns for downstream scripts (Member \t Representative)
+        mmseqs createtsv {params.tmp_dir}/unifiedDB {params.tmp_dir}/unifiedDB {params.tmp_dir}/clusterDB {output.cluster_tsv}.tmp \
+            --threads {threads} >> {log} 2>&1
             
-        # 3. Flip columns to match Silix format (Member_ID \\t Representative_ID)
         awk -F'\\t' '{{print $2"\\t"$1}}' {output.cluster_tsv}.tmp > {output.cluster_tsv}
-        rm {output.cluster_tsv}.tmp
-            
+        
+        # 7. Cleanup
         rm -rf {params.tmp_dir}
         """
